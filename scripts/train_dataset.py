@@ -34,6 +34,16 @@ p.add_argument("--data-root", default="data")
 a = p.parse_args()
 
 os.makedirs(a.out, exist_ok=True)
+# refuse to run twice on the same folder (two copies would overwrite each other's checkpoints)
+lock = os.path.join(a.out, "running.pid")
+if os.path.exists(lock):
+    try:
+        old = int(open(lock).read()); os.kill(old, 0)
+        sys.exit(f"another training process (pid {old}) is already using {a.out}; stop it first")
+    except (ValueError, ProcessLookupError, PermissionError):
+        pass
+open(lock, "w").write(str(os.getpid()))
+import atexit; atexit.register(lambda: os.path.exists(lock) and os.remove(lock))
 dev = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 folder = {"div2k": lambda: get_div2k(a.data_root, "train"), "div2k-valid": lambda: get_div2k(a.data_root, "valid")}.get(a.data, lambda: a.data)()
 loader = iter(torch.utils.data.DataLoader(RandomCrops(folder, a.crop), batch_size=a.batch, num_workers=a.workers))

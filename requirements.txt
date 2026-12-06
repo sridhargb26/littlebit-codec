@@ -1,0 +1,5 @@
+torch>=2.2
+numpy
+pillow>=11.3
+constriction>=0.4
+matplotlib

@@ -47,7 +47,8 @@ def _arm_params(model, yp, I, J):
 def _cpu64(model):
     model = model.cpu().double()
     for l in model.layers():
-        l.mat.frozen = l.mat.frozen.double(); l.bias_frozen = l.bias_frozen.double()
+        # frozen weights are plain tensors (not registered buffers), so .cpu() above does not move them
+        l.mat.frozen = l.mat.frozen.detach().cpu().double(); l.bias_frozen = l.bias_frozen.detach().cpu().double()
     return model
 
 

@@ -25,6 +25,30 @@ LittleBit stores each weight matrix as `diag(h) · sign(U) · diag(l) · sign(V)
 is the bet this project tests: `--preset large --weights lb` against the classic
 `--preset small --weights q8`.
 
+## Two ways to use LittleBit
+
+| | Per-image (overfitted) | **Dataset-trained** |
+|---|---|---|
+| Training | for each photo, minutes on a GPU | once, on thousands of photos (DIV2K) |
+| File contains | network + latents | **latents only** (+ 4-byte decoder ID) |
+| LittleBit shrinks | each file | the shared decoder program (`decoder.lbd`) |
+| Scripts | `encode.py`, `decode.py`, `batch.py` | `train_dataset.py`, `eval_dataset.py` |
+| Kaggle notebook | `notebooks/kaggle_per_image.ipynb` | `notebooks/kaggle_dataset.ipynb` |
+
+### Kaggle: no uploads needed
+Open a new Kaggle notebook, choose **File → Import Notebook → GitHub**, and enter
+`sridhargb26/littlebit-codec` (or upload the `.ipynb` from `notebooks/`). Set Accelerator = GPU
+and Internet = On, then run all cells. The notebook clones this repo and downloads DIV2K
+(training) and Kodak (testing) by itself.
+
+### Dataset mode from the command line
+```bash
+python scripts/train_dataset.py --data div2k --out runs/lam_2e-3 --lam 2e-3     # repeat for 4 values of --lam
+python scripts/eval_dataset.py --runs runs/lam_* --images kodak --refine 300 --out eval
+```
+`eval/summary.txt` gives the BD-rate against AVIF. Every evaluated file is decoded with the
+shared decoder and checked for exact reconstruction.
+
 ## Install (Mac with Apple Silicon)
 
 ```bash

@@ -3,7 +3,7 @@
 Encoder and decoder compute the probability model in exactly the same way (CPU, float64,
 same batches = one 'wavefront' of the latent grid at a time), so decoding is bit-exact.
 """
-import struct
+import struct, zlib
 import numpy as np
 import torch
 import torch.nn as nn
@@ -51,18 +51,50 @@ def _cpu64(model):
     return model
 
 
-def encode(model: Codec, kind: str) -> bytes:
-    """model: trained Codec whose layers were converted (LittleBit or 8-bit)."""
-    for l in model.layers():
-        l.freeze_from_disk()
-    out = bytearray(MAGIC)
-    out += struct.pack("<HHBBBB", model.H, model.W, model.L, PRESET_ID[model.preset], model.arm.l1.cout, 2)
+def pack_layers(model) -> bytes:
+    """The network part: per layer [kind][rank] weights + bias. Also used as the shared decoder file (.lbd)."""
+    out = bytearray()
     for l in model.layers():
         if isinstance(l.mat, LBMatrix):
             out += struct.pack("<BH", 0, l.mat.r)
         else:
             out += struct.pack("<B", 1)
         out += l.pack()
+    return bytes(out)
+
+
+def load_layers(model, buf, pos=0):
+    for l in model.layers():
+        mdim, ndim = l.cout, l.cin * l.k * l.k
+        lk = buf[pos]; pos += 1
+        if lk == 0:
+            r = struct.unpack("<H", buf[pos:pos + 2])[0]; pos += 2
+            Wm, nb = LBMatrix.unpack(buf[pos:], mdim, ndim, r)
+        else:
+            Wm, nb = Q8Matrix.unpack(buf[pos:], mdim, ndim)
+        pos += nb
+        l.mat = _Frozen(Wm)
+        l.bias_frozen = torch.from_numpy(np.frombuffer(buf[pos:pos + 2 * mdim], np.float16).astype(np.float32)); pos += 2 * mdim
+    return pos
+
+
+def decoder_id(dec_bytes):
+    return zlib.crc32(dec_bytes) & 0xFFFFFFFF
+
+
+def encode(model: Codec, kind: str = "lb", shared_decoder: bytes = None) -> bytes:
+    """model: Codec whose layers were converted (LittleBit or 8-bit).
+    shared_decoder: if given, the network is NOT stored in the file, only its ID (dataset-trained mode)."""
+    for l in model.layers():
+        l.freeze_from_disk()
+    out = bytearray(MAGIC)
+    mode = 3 if shared_decoder is not None else 2
+    out += struct.pack("<HHBBBB", model.H, model.W, model.L, PRESET_ID[model.preset], model.arm.l1.cout, mode)
+    if shared_decoder is not None:
+        assert pack_layers(model) == shared_decoder, "model weights differ from the shared decoder"
+        out += struct.pack("<I", decoder_id(shared_decoder))
+    else:
+        out += pack_layers(model)
     m = _cpu64(model)
     enc = constriction.stream.queue.RangeEncoder()
     for y in m.latents:
@@ -80,21 +112,16 @@ def encode(model: Codec, kind: str) -> bytes:
     return bytes(out)
 
 
-def decode(buf: bytes) -> np.ndarray:
+def decode(buf: bytes, shared_decoder: bytes = None) -> np.ndarray:
     assert buf[:4] == MAGIC
     H, W, L, pid, armw, k = struct.unpack("<HHBBBB", buf[4:12]); pos = 12
     model = Codec(H, W, L, ID_PRESET[pid], armw)
-    for l in model.layers():
-        mdim, ndim = l.cout, l.cin * l.k * l.k
-        lk = buf[pos]; pos += 1
-        if lk == 0:
-            r = struct.unpack("<H", buf[pos:pos + 2])[0]; pos += 2
-            Wm, nb = LBMatrix.unpack(buf[pos:], mdim, ndim, r)
-        else:
-            Wm, nb = Q8Matrix.unpack(buf[pos:], mdim, ndim)
-        pos += nb
-        l.mat = _Frozen(Wm)
-        l.bias_frozen = torch.from_numpy(np.frombuffer(buf[pos:pos + 2 * mdim], np.float16).astype(np.float32)); pos += 2 * mdim
+    if k == 3:
+        did = struct.unpack("<I", buf[pos:pos + 4])[0]; pos += 4
+        assert shared_decoder is not None and decoder_id(shared_decoder) == did, "this file needs its shared decoder (.lbd)"
+        load_layers(model, shared_decoder, 0)
+    else:
+        pos = load_layers(model, buf, pos)
     n = struct.unpack("<I", buf[pos:pos + 4])[0]; pos += 4
     dec = constriction.stream.queue.RangeDecoder(np.frombuffer(buf[pos:pos + 4 * n], np.uint32))
     m = _cpu64(model)
